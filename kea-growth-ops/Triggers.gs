@@ -112,14 +112,16 @@ function runDailyGrowthReport(force) {
         },
         { status: 'failed', reason: 'SEO・MEO・Merchant監視失敗' },
       );
+      const brandRankState = inspectBrandRankAlertSnapshot_();
       const findings = buildDailyFindings_(
         snapshot,
         data,
         recommendations,
         health,
-      );
+      ).concat(brandRankState.operationalFindings || []);
       const notificationFindings = dailyFindingNotificationDelta_(
-        findings.concat(buildBrandRankAlertFindings_()),
+        findings.concat(brandRankState.findings || []),
+        { preserveBrandRankKeys: brandRankState.status !== 'ready' },
       );
       const notificationReport = notificationFindings.length
         ? buildDecisionSummary_(notificationFindings)
@@ -187,7 +189,7 @@ function runDailyGrowthReport(force) {
   });
 }
 
-function dailyFindingNotificationDelta_(findings) {
+function dailyFindingNotificationDelta_(findings, options) {
   const propertyKey = 'KEA_DAILY_ACTIVE_NOTIFICATION_FINDINGS_V1';
   const previousKeys = healthReadJsonProperty_(propertyKey, []);
   const previous = {};
@@ -200,6 +202,13 @@ function dailyFindingNotificationDelta_(findings) {
   const currentKeys = active.map(function (finding) {
     return finding.level + '|' + finding.key;
   });
+  if (options && options.preserveBrandRankKeys) {
+    previousKeys.forEach(function (key) {
+      if (key.indexOf('|brandRank|') >= 0 && currentKeys.indexOf(key) < 0) {
+        currentKeys.push(key);
+      }
+    });
+  }
   const newFindings = active.filter(function (finding) {
     return !previous[finding.level + '|' + finding.key];
   });

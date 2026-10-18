@@ -738,64 +738,130 @@ function brandRankEntryTech_(config, entry, oldEcByTarget) {
 
 /** Sparse brand-rank alerts. Missing GSC observations never mean a TOP10 exit. */
 function brandRankEvaluateAlerts_(items) {
-  const goal = 8, threshold = 5, minImpressions = 10;
+  const goal = 8, threshold = 5, minImpressions = 10, minGoalImpressions = 3;
   const pos = function (v) {
     if (v === null || v === undefined || v === '') return null;
     const n = Number(v); return isFinite(n) && n > 0 ? n : null;
   };
   const goalState = function (prefix) {
-    let top = 0, unknown = Math.max(0, 16 - items.length);
+    let top = 0, solidTop = 0, provisionalTop = 0, unknown = Math.max(0, 16 - items.length);
     items.forEach(function (x) {
       const p = pos(x[prefix + '28Rank']), imp = Number(x[prefix + '28Impressions'] || 0);
       if (p === null || imp <= 0) unknown++;
-      else if (p <= 10) top++;
+      else if (p <= 10) {
+        top++;
+        if (imp >= minGoalImpressions) solidTop++;
+        else provisionalTop++;
+      }
     });
-    return {top:top, unknown:unknown,
-      status:top >= goal ? '達成' : top + unknown < goal ? '未達' : '判定保留'};
+    const status = solidTop >= goal ? '達成' :
+      top + unknown < goal ? '未達' : '判定保留';
+    return { top: top, solidTop: solidTop, provisionalTop: provisionalTop,
+      unknown: unknown, status: status };
   };
+  const now = goalState('current'), prior = goalState('previous');
+  const goalGap = now.top >= goal
+    ? '目標8件達成（+' + (now.top - goal) + '件）'
+    : '目標8件まであと' + (goal - now.top) + '件';
+  const goalSummary = 'TOP10 ' + now.top + '/16ブランド（' + goalGap +
+    (now.provisionalTop ? '・うち暫定' + now.provisionalTop + '件' : '') +
+    '・未観測' + now.unknown + '件・目標判定:' + now.status + '）';
   const out = [];
   items.forEach(function (x) {
-    const cur=pos(x.current7Rank), prev=pos(x.previous7Rank);
+    const cur = pos(x.current7Rank), prev = pos(x.previous7Rank);
     if (cur === null || prev === null) return;
-    const enter=prev > 10 && cur <= 10, drop=prev <= 10 && cur > 10;
-    const delta=prev-cur;
-    const major=!enter && !drop &&
-      Number(x.current7Impressions || 0)>=minImpressions &&
-      Number(x.previous7Impressions || 0)>=minImpressions && Math.abs(delta)>=threshold;
+    const enter = prev > 10 && cur <= 10, drop = prev <= 10 && cur > 10;
+    const delta = prev - cur;
+    const major = !enter && !drop &&
+      Number(x.current7Impressions || 0) >= minImpressions &&
+      Number(x.previous7Impressions || 0) >= minImpressions && Math.abs(delta) >= threshold;
     if (!enter && !drop && !major) return;
-    const type=enter?'TOP10入り':drop?'TOP10脱落':delta>0?'大幅上昇':'大幅下落';
-    const code=enter?'TOP10_ENTER':drop?'TOP10_EXIT':delta>0?'MAJOR_UP':'MAJOR_DOWN';
-    const causes=[];
-    if (x.currentStock != null && x.previousStock != null &&
-        Number(x.currentStock)!==Number(x.previousStock)) {
-      causes.push('公開在庫あり商品数 '+x.previousStock+'→'+x.currentStock+'（因果未確定）');
+    const type = enter ? 'TOP10入り' : drop ? 'TOP10脱落' : delta > 0 ? '平均掲載順位5位以上改善' : '平均掲載順位5位以上低下';
+    const code = enter ? 'TOP10_ENTER' : drop ? 'TOP10_EXIT' : delta > 0 ? 'MAJOR_UP' : 'MAJOR_DOWN';
+    const ci = Number(x.current7Impressions || 0), pi = Number(x.previous7Impressions || 0);
+    const cc = Number(x.current7Ctr || 0), pc = Number(x.previous7Ctr || 0);
+    const c28 = pos(x.current28Rank), p28 = pos(x.previous28Rank);
+    const c28i = Number(x.current28Impressions || 0), p28i = Number(x.previous28Impressions || 0);
+    const queryLabel = x.query ? '「' + x.query + '」' : '';
+    const period7 = x.previous7Period && x.current7Period
+      ? '7日比較（' + x.previous7Period + ' → ' + x.current7Period + '）' : '直近7日比較';
+    const trend28 = (c28 !== null || p28 !== null)
+      ? '28日傾向' + (x.previous28Period && x.current28Period ? '（' + x.previous28Period + ' → ' + x.current28Period + '）' : '') +
+        ': 平均掲載順位 ' + (p28 === null ? '未観測' : p28.toFixed(2) + '位') + '→' +
+        (c28 === null ? '未観測' : c28.toFixed(2) + '位') + '（表示 ' + p28i + '→' + c28i + '）'
+      : '';
+    const facts = [
+      '単体クエリ' + queryLabel + '×' + (x.collectionUrl || '対象ブランドコレクション'),
+      period7 + ' GSC平均掲載順位 ' + prev.toFixed(2) + '位→' + cur.toFixed(2) + '位（変化幅 ' +
+        (delta > 0 ? '+' : '') + delta.toFixed(2) + '）',
+      '7日表示 ' + pi + '→' + ci + '、CTR ' + (pc * 100).toFixed(2) + '%→' + (cc * 100).toFixed(2) + '%',
+    ];
+    if (trend28) facts.push(trend28);
+    facts.push(goalSummary);
+    if (x.currentStock != null && x.currentStock !== '') {
+      facts.push('公開在庫あり商品数 ' + (x.previousStock != null && x.previousStock !== ''
+        ? x.previousStock + '→' + x.currentStock : x.currentStock + '件'));
     }
-    const ci=Number(x.current7Impressions||0), pi=Number(x.previous7Impressions||0);
-    if (pi>0 && ci<=pi*0.7) causes.push('表示回数減少（需要・表示機会を確認）');
-    const cc=Number(x.current7Ctr||0), pc=Number(x.previous7Ctr||0);
-    if (pc-cc>=0.02) causes.push('CTRが2ポイント以上低下');
-    (x.techIssues||[]).forEach(function(v){causes.push(v);});
-    if (!causes.length) causes.push('明確な同時変化なし。競合・検索需要も確認対象');
-    const now28=goalState('current');
+    if (x.techSummary) facts.push(x.techSummary);
+    else if (x.techIssues && x.techIssues.length) facts.push(x.techIssues.join('・'));
+    if (ci < minImpressions || pi < minImpressions) facts.push('低サンプル（片期間10表示未満・暫定）');
+
+    const hypotheses = [];
+    const actions = [];
+    const hasTechIssue = x.techIssues && x.techIssues.length > 0;
+    const stockChanged = x.currentStock != null && x.previousStock != null &&
+      x.currentStock !== '' && x.previousStock !== '' && Number(x.currentStock) !== Number(x.previousStock);
+    const impDropped = pi > 0 && ci <= pi * 0.7;
+    const impRose = pi > 0 && ci >= pi * 1.3;
+    const ctrDropped = pc - cc >= 0.02;
+
+    if (hasTechIssue) {
+      hypotheses.push(x.techIssues.join(' / ') + 'による評価変動の可能性（仮説）');
+      actions.push('BrandSEOTechnicalとGSC URL検査でインデックス登録・canonical・HTTPステータスを確認');
+    }
+    if (stockChanged) {
+      hypotheses.push('公開在庫あり商品数の変化（' + x.previousStock + '→' + x.currentStock + '件）に伴う商品一覧・内部リンク変化の可能性（仮説・因果未確定）');
+      actions.push('対象ブランドコレクション内の公開商品一覧と在庫切れ表示順を確認');
+    }
+    if (impDropped) {
+      hypotheses.push('検索表示機会または指名検索需要の減少（表示 ' + pi + '→' + ci + '）による平均掲載順位変動の可能性（仮説）');
+      actions.push('BrandSEOQueriesで単体表記揺れ別の表示回数推移とGoogle選択ランディングページを確認');
+    } else if (impRose && (enter || delta > 0)) {
+      hypotheses.push('再クロール反映または指名検索露出の増加（表示 ' + pi + '→' + ci + '）による順位改善の可能性（仮説）');
+    }
+    if (ctrDropped) {
+      hypotheses.push('CTR低下（' + (pc * 100).toFixed(2) + '%→' + (cc * 100).toFixed(2) + '%）に伴うクリックシグナル変化の可能性（仮説）');
+      actions.push('検索結果上のTitle・Meta Descriptionと対象クエリ' + queryLabel + 'の整合性を確認');
+    }
+    if (!hypotheses.length) {
+      hypotheses.push((enter || delta > 0)
+        ? '既存コレクションページの再クロール反映または検索評価改善の可能性（仮説）'
+        : '検索結果上の競合・表示クエリ内訳の変動による平均掲載順位変化の可能性（仮説）');
+    }
+    if (!actions.length) {
+      if (drop || delta < 0) {
+        actions.push('BrandSEOQueriesで単体クエリ' + queryLabel + 'の着地URL分散（商品ページ競合・旧URL残存）と最終クロール日時を確認');
+      } else {
+        actions.push('現在のTitle・紹介本文・内部リンクを維持し、次回28日比較でTOP10定着を確認');
+      }
+    }
+
     out.push({
-      key:'brandRank|'+x.brand+'|'+code, level:'要確認',
-      title:x.brand+' '+type+'（'+prev.toFixed(1)+'位→'+cur.toFixed(1)+'位）',
-      cause:'要因候補（因果未確定）: '+causes.join(' / '),
-      evidence:'同一ブランド名クエリ×コレクション / 直近7日 表示 '+pi+'→'+ci+
-        '、CTR '+(pc*100).toFixed(2)+'%→'+(cc*100).toFixed(2)+
-        '% / 直近28日 TOP10 '+now28.top+'/16（目標8）'+
-        ((ci<minImpressions||pi<minImpressions)?' / 低サンプル・暫定':''),
-      action:'GSCのクエリ×ページ、在庫、URL検査（登録・canonical・HTTP）を確認',
+      key: 'brandRank|' + x.brand + '|' + code, level: '要確認',
+      title: x.brand + queryLabel + ' ' + type + '（GSC平均掲載順位 ' + prev.toFixed(2) + '位→' + cur.toFixed(2) + '位）',
+      cause: '考えられる要因（仮説）: ' + hypotheses.join(' / '),
+      evidence: '確認できた事実: ' + facts.join(' / '),
+      action: '次に確認するSEO項目: ' + actions.join(' / '),
     });
   });
-  const now=goalState('current'), prior=goalState('previous');
-  if(now.status!=='判定保留' && prior.status!=='判定保留' && now.status!==prior.status) {
+  if (now.status !== '判定保留' && prior.status !== '判定保留' && now.status !== prior.status) {
     out.push({
-      key:'brandRank|GOAL|'+now.status, level:'要確認',
-      title:'ブランド名単体TOP10目標が'+now.status+'へ変化',
-      cause:'TOP10 '+prior.top+'→'+now.top+'ブランド（16中）。未観測は圏外とせず除外',
-      evidence:'直近28日とその前28日の比較 / 目標8ブランド以上 / 未観測 '+prior.unknown+'→'+now.unknown,
-      action:'BrandSEOQueriesで対象クエリ・表示回数・コレクションページを確認',
+      key: 'brandRank|GOAL|' + now.status, level: '要確認',
+      title: 'ブランド名単体TOP10目標（8/16件）が' + now.status + 'へ変化',
+      cause: '考えられる要因（仮説）: 28日比較でTOP10ブランド数が ' + prior.top + '→' + now.top +
+        'ブランド（うち3表示以上の確定観測 ' + prior.solidTop + '→' + now.solidTop + '件）へ変化（未観測は圏外とせず除外）',
+      evidence: '確認できた事実: 直近28日とその前28日の比較 / ' + goalSummary + ' / 前回未観測 ' + prior.unknown + '件→今回 ' + now.unknown + '件',
+      action: '次に確認するSEO項目: BrandSEOBrandRankとBrandSEOQueriesで10位前後のブランド（11〜20位）の単体クエリ表示回数・着地URLを確認',
     });
   }
   return out;
@@ -803,70 +869,161 @@ function brandRankEvaluateAlerts_(items) {
 
 function brandRankAlertTechIssues_(row) {
   if (!row) return [];
-  const bad=function(v){return v===false||String(v).toLowerCase()==='false';};
-  const issues=[];
-  if(bad(row.indexed)) issues.push('技術確認: Google未登録');
-  if(bad(row.canonicalMatches)) issues.push('技術確認: canonical不一致');
-  const http=Number(row.finalHttpStatus||row.httpStatus||0);
-  if(http && http!==200) issues.push('技術確認: HTTP '+http);
-  if(bad(row.descriptionPresent)) issues.push('技術確認: description未設定');
-  if(bad(row.bodyPresent)) issues.push('技術確認: コレクション本文なし');
-  if(bad(row.collectionRuleOk)) issues.push('技術確認: コレクション条件');
-  if(/block|disallow|denied/i.test(String(row.robotsTxtState||''))) issues.push('技術確認: robots制限');
+  const bad = function (v) { return v === false || String(v).toLowerCase() === 'false'; };
+  const issues = [];
+  if (bad(row.indexed)) issues.push('技術確認: Google未登録');
+  if (bad(row.canonicalMatches)) issues.push('技術確認: canonical不一致');
+  const http = Number(row.finalHttpStatus || row.httpStatus || 0);
+  if (http && http !== 200) issues.push('技術確認: HTTP ' + http);
+  if (bad(row.descriptionPresent)) issues.push('技術確認: description未設定');
+  if (bad(row.bodyPresent)) issues.push('技術確認: コレクション本文なし');
+  if (bad(row.collectionRuleOk)) issues.push('技術確認: コレクション条件');
+  if (/block|disallow|denied/i.test(String(row.robotsTxtState || ''))) issues.push('技術確認: robots制限');
   return issues;
 }
 
+function brandRankAlertTechSummary_(row) {
+  if (!row) return '';
+  const issues = brandRankAlertTechIssues_(row);
+  const http = Number(row.finalHttpStatus || row.httpStatus || 0);
+  if (issues.length) return issues.join('・');
+  return '技術状態 PASS（HTTP ' + (http || 200) + '・index登録済・canonical一致）';
+}
+
+function brandRankOperationalFinding_(level, reason, evidence) {
+  return {
+    level: level || '要確認',
+    source: 'Brand SEO Monitor',
+    key: 'source-failure|brand-rank-monitor',
+    title: 'ブランド名単体SEO監視の取得未完了',
+    cause: reason || '当日分のSearch Consoleブランド順位スナップショットが未確定です。',
+    evidence: evidence || '未取得・データ欠落は圏外やTOP10脱落として扱わず、順位変動通知を保留します。',
+    action: 'RunLogのrunBrandNameRankMonitor実行結果とGSC API応答を確認し、復旧後に比較を再開します。',
+  };
+}
+
 /** Reads only the existing daily GSC/Shopify snapshots; no external calls or writes. */
-function buildBrandRankAlertFindings_() {
+function inspectBrandRankAlertSnapshot_() {
   try {
-    const ss=getDashboardSpreadsheet_();
-    const read=function(name){
-      const sh=ss.getSheetByName(name); if(!sh||sh.getLastRow()<2)return [];
-      const v=sh.getDataRange().getValues(), h=v.shift()||[];
-      return v.map(function(r){return rowObject_(h,r);});
+    const ss = getDashboardSpreadsheet_();
+    const read = function (name) {
+      const sh = ss.getSheetByName(name); if (!sh || sh.getLastRow() < 2) return [];
+      const v = sh.getDataRange().getValues(), h = v.shift() || [];
+      return v.map(function (r) { return rowObject_(h, r); });
     };
-    const all=read(KEA_BRAND_RANK_SUMMARY_SHEET_).filter(function(r){return r.window==='last_28d';});
-    const times=all.map(function(r){return new Date(r.checkedAt).getTime();})
-      .filter(function(t){return isFinite(t)&&t>0;});
-    const latest=Math.max.apply(null,times);
-    if(!latest||dateKey_(new Date(latest))!==dateKey_(new Date()))return [];
-    const current={};
-    all.filter(function(r){return new Date(r.checkedAt).getTime()===latest;})
-      .forEach(function(r){current[r.brand]=r;});
-    if(KEA_BRAND_RANK_TARGET_BRANDS_.some(function(b){
-      const r=current[b];return !r||!(r.gscRowsComplete===true||r.gscRowsComplete==='TRUE');
-    }))return [];
-    const priorTimes=times.filter(function(t){return t<latest;});
-    const priorAt=priorTimes.length?Math.max.apply(null,priorTimes):0, prior={};
-    if(priorAt)all.filter(function(r){return new Date(r.checkedAt).getTime()===priorAt;})
-      .forEach(function(r){prior[r.brand]=r;});
-    const queries=read(KEA_BRAND_RANK_QUERY_SHEET_), tech=read(KEA_BRAND_RANK_TECH_SHEET_), techBy={};
-    tech.forEach(function(r){techBy[r.brand]=r;});
-    const metric=function(brand,q,url,window){
-      const r=queries.filter(function(x){return new Date(x.checkedAt).getTime()===latest&&
-        x.brand===brand&&x.axis==='ブランド名単体'&&x.window===window&&
-        x.collectionUrl===url&&brandRankNormalizeQuery_(x.query)===brandRankNormalizeQuery_(q);
+    const allSummary = read(KEA_BRAND_RANK_SUMMARY_SHEET_);
+    const all28 = allSummary.filter(function (r) { return r.window === 'last_28d'; });
+    const times = all28.map(function (r) { return new Date(r.checkedAt).getTime(); })
+      .filter(function (t) { return isFinite(t) && t > 0; });
+    if (!times.length) {
+      return { status: 'baseline_only', findings: [], operationalFindings: [] };
+    }
+    const latest = Math.max.apply(null, times);
+    const latestIso = new Date(latest).toISOString();
+    const todayKey = dateKey_(new Date());
+    if (dateKey_(new Date(latest)) !== todayKey) {
+      return {
+        status: 'unavailable', findings: [],
+        operationalFindings: [brandRankOperationalFinding_(
+          '要確認',
+          '本日（' + todayKey + '）の06:00ブランド順位スナップショットが未保存です。',
+          '最終成功取得 ' + latestIso + ' / 未取得を圏外やTOP10脱落とみなさず順位変動通知を保留',
+        )],
+      };
+    }
+    const current28 = {}, current7 = {};
+    all28.filter(function (r) { return new Date(r.checkedAt).getTime() === latest; })
+      .forEach(function (r) { current28[r.brand] = r; });
+    allSummary.filter(function (r) { return r.window === 'last_7d' && new Date(r.checkedAt).getTime() === latest; })
+      .forEach(function (r) { current7[r.brand] = r; });
+    if (KEA_BRAND_RANK_TARGET_BRANDS_.some(function (b) {
+      const r = current28[b]; return !r || !(r.gscRowsComplete === true || r.gscRowsComplete === 'TRUE');
+    })) {
+      return {
+        status: 'unavailable', findings: [],
+        operationalFindings: [brandRankOperationalFinding_(
+          '要確認',
+          'Search Consoleの取得行が不完全（上限到達または対象16ブランド欠落）のため順位比較を保留しました。',
+          '取得時刻 ' + latestIso + ' / gscRowsComplete=false を圏外として扱わず除外',
+        )],
+      };
+    }
+    const priorTimes = times.filter(function (t) { return t < latest; });
+    if (!priorTimes.length) {
+      return { status: 'baseline_only', findings: [], operationalFindings: [] };
+    }
+    const priorAt = Math.max.apply(null, priorTimes), prior = {};
+    all28.filter(function (r) { return new Date(r.checkedAt).getTime() === priorAt; })
+      .forEach(function (r) { prior[r.brand] = r; });
+    const queries = read(KEA_BRAND_RANK_QUERY_SHEET_), tech = read(KEA_BRAND_RANK_TECH_SHEET_), techBy = {};
+    tech.forEach(function (r) { techBy[r.brand] = r; });
+    const dateText = function (v) { return v instanceof Date ? dateKey_(v) : String(v || ''); };
+    const metric = function (brand, q, url, window) {
+      const r = queries.filter(function (x) {
+        return new Date(x.checkedAt).getTime() === latest &&
+          x.brand === brand && x.axis === 'ブランド名単体' && x.window === window &&
+          x.collectionUrl === url && brandRankNormalizeQuery_(x.query) === brandRankNormalizeQuery_(q);
       })[0];
-      if(!r||!(r.gscRowsComplete===true||r.gscRowsComplete==='TRUE'))return null;
-      const imp=Number(r.collectionImpressions||0), p=Number(r.collectionPosition||0);
-      return {rank:imp>0&&p>0?p:null,impressions:imp,ctr:Number(r.collectionCtr||0)};
+      if (!r || !(r.gscRowsComplete === true || r.gscRowsComplete === 'TRUE')) return null;
+      const imp = Number(r.collectionImpressions || 0), p = Number(r.collectionPosition || 0);
+      const start = dateText(r.windowStart), end = dateText(r.windowEnd);
+      return {
+        rank: imp > 0 && p > 0 ? p : null, impressions: imp, ctr: Number(r.collectionCtr || 0),
+        period: start && end ? start + '〜' + end : '',
+      };
     };
-    const rows=KEA_BRAND_RANK_TARGET_BRANDS_.map(function(brand){
-      const r=current[brand], q=String(r.brandQuery||''), url=String(r.collectionUrl||'');
-      const a=metric(brand,q,url,'last_7d'), b=metric(brand,q,url,'previous_7d');
-      const c=metric(brand,q,url,'last_28d'), d=metric(brand,q,url,'previous_28d');
-      if(!a||!b||!c||!d)return null;
-      const old=prior[brand]||{};
-      return {brand:brand,query:q,current7Rank:a.rank,previous7Rank:b.rank,
-        current7Impressions:a.impressions,previous7Impressions:b.impressions,
-        current7Ctr:a.ctr,previous7Ctr:b.ctr,current28Rank:c.rank,
-        current28Impressions:c.impressions,previous28Rank:d.rank,
-        previous28Impressions:d.impressions,currentStock:r.inStockProductCount,
-        previousStock:old.inStockProductCount,techIssues:brandRankAlertTechIssues_(techBy[brand])};
+    const rows = KEA_BRAND_RANK_TARGET_BRANDS_.map(function (brand) {
+      const r28 = current28[brand], r7 = current7[brand] || {};
+      const url = String(r28.collectionUrl || '');
+      const q28 = String(r28.brandQuery || '');
+      const q7 = Number(r7.collectionImpressions || 0) >= 3 && r7.brandQuery ? String(r7.brandQuery) : q28;
+      const a = metric(brand, q7, url, 'last_7d'), b = metric(brand, q7, url, 'previous_7d');
+      const c = metric(brand, q28, url, 'last_28d'), d = metric(brand, q28, url, 'previous_28d');
+      const c7 = metric(brand, q7, url, 'last_28d'), d7 = metric(brand, q7, url, 'previous_28d');
+      if (!a || !b || !c || !d) return null;
+      const old = prior[brand] || {};
+      const trendCur = c7 && (c7.impressions > 0 || (d7 && d7.impressions > 0)) ? c7 : c;
+      const trendPrev = d7 && (d7.impressions > 0 || (c7 && c7.impressions > 0)) ? d7 : d;
+      return {
+        brand: brand, query: q7, collectionUrl: url,
+        current7Rank: a.rank, previous7Rank: b.rank,
+        current7Impressions: a.impressions, previous7Impressions: b.impressions,
+        current7Ctr: a.ctr, previous7Ctr: b.ctr,
+        current7Period: a.period, previous7Period: b.period,
+        current28Rank: trendCur.rank, current28Impressions: trendCur.impressions,
+        previous28Rank: trendPrev.rank, previous28Impressions: trendPrev.impressions,
+        current28Period: trendCur.period, previous28Period: trendPrev.period,
+        currentStock: r28.inStockProductCount, previousStock: old.inStockProductCount,
+        techIssues: brandRankAlertTechIssues_(techBy[brand]),
+        techSummary: brandRankAlertTechSummary_(techBy[brand]),
+      };
     });
-    if(rows.some(function(r){return !r;}))return [];
-    return brandRankEvaluateAlerts_(rows);
-  }catch(e){console.error('Brand rank alert evaluation skipped: '+String(e.message||e));return [];}
+    if (rows.some(function (r) { return !r; })) {
+      return {
+        status: 'unavailable', findings: [],
+        operationalFindings: [brandRankOperationalFinding_(
+          '要確認',
+          'BrandSEOQueriesの単体クエリ比較行が揃っていないため、順位変動判定を保留しました。',
+          '取得時刻 ' + latestIso + ' / 比較対象不足時は順位変動通知を出さず保留',
+        )],
+      };
+    }
+    return { status: 'ready', findings: brandRankEvaluateAlerts_(rows), operationalFindings: [] };
+  } catch (e) {
+    console.error('Brand rank alert evaluation skipped: ' + String(e.message || e));
+    return {
+      status: 'unavailable', findings: [],
+      operationalFindings: [brandRankOperationalFinding_(
+        '要確認',
+        'ブランド順位スナップショット読取中にエラーが発生しました: ' + String(e.message || e),
+        '取得障害を順位低下・TOP10脱落と区別して記録',
+      )],
+    };
+  }
+}
+
+function buildBrandRankAlertFindings_() {
+  return inspectBrandRankAlertSnapshot_().findings;
 }
 
 function brandRankRun_(manual) {
@@ -922,9 +1079,13 @@ function brandRankRun_(manual) {
         }).map(function (target) {
           return { target: target, metric: brandRankMetric_(data.rows, target.query, entry.collectionUrl) };
         }).sort(function (left, right) {
+          const li = Number(left.metric.collection.impressions || 0);
+          const ri = Number(right.metric.collection.impressions || 0);
+          const lSolid = li >= 3 ? 1 : 0;
+          const rSolid = ri >= 3 ? 1 : 0;
           const lp = Number(left.metric.collection.position || 0) || 9999;
           const rp = Number(right.metric.collection.position || 0) || 9999;
-          return lp - rp || right.metric.collection.impressions - left.metric.collection.impressions;
+          return rSolid - lSolid || lp - rp || ri - li;
         });
         const best = brandMetrics[0] || { target: {}, metric: { collection: {} } };
         const collectionMetric = best.metric.collection || {};
@@ -987,6 +1148,7 @@ function brandRankRunLogged_(manual) {
     return result;
   } catch (error) {
     logRun_(startedAt, KEA_BRAND_RANK_TRIGGER_HANDLER_, 'failed', String(error.message || error));
+    notifyFailure_(KEA_BRAND_RANK_TRIGGER_HANDLER_, error);
     throw error;
   }
 }

@@ -36,32 +36,87 @@ function runKeaGrowthUnitTests() {
   }, results);
 
   test_('brand rank alerts notify significant observed changes only', function () {
-    const rows = KEA_BRAND_RANK_TARGET_BRANDS_.map(function (brand) {
-      return {brand:brand,current7Rank:null,previous7Rank:null,current7Impressions:0,
-        previous7Impressions:0,current7Ctr:0,previous7Ctr:0,current28Rank:null,
-        previous28Rank:null,current28Impressions:0,previous28Impressions:0};
+    const makeRows = function () {
+      return KEA_BRAND_RANK_TARGET_BRANDS_.map(function (brand) {
+        return {
+          brand: brand, query: brand, collectionUrl: 'https://store.kea.co.jp/collections/' + brand,
+          current7Rank: null, previous7Rank: null, current7Impressions: 0,
+          previous7Impressions: 0, current7Ctr: 0, previous7Ctr: 0,
+          current7Period: '2026-10-09〜2026-10-15', previous7Period: '2026-10-02〜2026-10-08',
+          current28Rank: null, previous28Rank: null, current28Impressions: 0, previous28Impressions: 0,
+          current28Period: '2026-09-18〜2026-10-15', previous28Period: '2026-08-21〜2026-09-17',
+          currentStock: 5, previousStock: 5, techIssues: [], techSummary: '技術状態 PASS（HTTP 200・index登録済・canonical一致）',
+        };
+      });
+    };
+    const rows = makeRows();
+    // 1. Initial / unobserved: no alerts
+    assertEqual_(brandRankEvaluateAlerts_(rows).length, 0);
+    rows.forEach(function (x) {
+      x.current28Rank = 20; x.previous28Rank = 20;
+      x.current28Impressions = 20; x.previous28Impressions = 20;
     });
-    assertEqual_(brandRankEvaluateAlerts_(rows).length,0);
-    rows.forEach(function(x){x.current28Rank=20;x.previous28Rank=20;x.current28Impressions=20;x.previous28Impressions=20;});
-    rows[0].current7Rank=9; rows[0].previous7Rank=12;
-    rows[0].current7Impressions=15; rows[0].previous7Impressions=15;
-    rows[0].current28Rank=9; rows[0].current28Impressions=20;
-    rows[0].previous28Rank=12; rows[0].previous28Impressions=20;
-    let alerts=brandRankEvaluateAlerts_(rows);
-    assertTrue_(alerts.some(function(x){return x.key==='brandRank|'+rows[0].brand+'|TOP10_ENTER';}));
-    rows[0].current7Rank=null;
-    assertEqual_(brandRankEvaluateAlerts_(rows).length,0);
-    rows[0].current7Rank=17; rows[0].previous7Rank=11;
-    rows[0].current7Impressions=20; rows[0].previous7Impressions=20;
-    alerts=brandRankEvaluateAlerts_(rows);
-    assertTrue_(alerts.some(function(x){return x.key==='brandRank|'+rows[0].brand+'|MAJOR_DOWN';}));
-    rows[0].current7Rank=15; rows[0].previous7Rank=10;
-    alerts=brandRankEvaluateAlerts_(rows);
-    assertTrue_(alerts.some(function(x){return x.key==='brandRank|'+rows[0].brand+'|TOP10_EXIT';}));
-    for(let i=1;i<8;i++){rows[i].current28Rank=8;rows[i].current28Impressions=20;
-      rows[i].previous28Rank=8;rows[i].previous28Impressions=20;}
-    alerts=brandRankEvaluateAlerts_(rows);
-    assertTrue_(alerts.some(function(x){return x.key==='brandRank|GOAL|達成';}));
+    // 2. Minor move (< 5 positions, both outside TOP10): no alerts
+    rows[0].current7Rank = 11.4; rows[0].previous7Rank = 16.3; // delta 4.9 < 5
+    rows[0].current7Impressions = 25; rows[0].previous7Impressions = 25;
+    assertEqual_(brandRankEvaluateAlerts_(rows).length, 0);
+    // 3. Unrounded >= 5 position change (e.g. 16.04 -> 11.03, delta = 5.01 >= 5, even if rounded to 1 decimal 16.0 -> 11.0)
+    rows[0].current7Rank = 11.03; rows[0].previous7Rank = 16.04;
+    let alerts = brandRankEvaluateAlerts_(rows);
+    assertEqual_(alerts.length, 1);
+    assertEqual_(alerts[0].key, 'brandRank|' + rows[0].brand + '|MAJOR_UP');
+    assertTrue_(alerts[0].cause.indexOf('（仮説）') >= 0);
+    assertTrue_(alerts[0].evidence.indexOf('2026-10-02〜2026-10-08 → 2026-10-09〜2026-10-15') >= 0);
+    assertTrue_(alerts[0].action.indexOf('次に確認するSEO項目') >= 0);
+    // 4. Low sample (< 10 impressions) >= 5 move without TOP10 crossing: no alert
+    rows[0].current7Impressions = 9;
+    assertEqual_(brandRankEvaluateAlerts_(rows).length, 0);
+    // 5. TOP10 enter (prev > 10, cur <= 10)
+    rows[0].current7Rank = 9; rows[0].previous7Rank = 12;
+    rows[0].current7Impressions = 15; rows[0].previous7Impressions = 15;
+    rows[0].current28Rank = 9; rows[0].current28Impressions = 20;
+    rows[0].previous28Rank = 12; rows[0].previous28Impressions = 20;
+    alerts = brandRankEvaluateAlerts_(rows);
+    assertTrue_(alerts.some(function (x) { return x.key === 'brandRank|' + rows[0].brand + '|TOP10_ENTER'; }));
+    // 6. Missing observation in current7Rank: NOT treated as TOP10 exit
+    rows[0].current7Rank = null; rows[0].previous7Rank = 8;
+    assertEqual_(brandRankEvaluateAlerts_(rows).length, 0);
+    // 7. Major drop (>= 5 positions) with stock change & CTR drop
+    rows[0].current7Rank = 17; rows[0].previous7Rank = 11;
+    rows[0].current7Impressions = 20; rows[0].previous7Impressions = 20;
+    rows[0].previous7Ctr = 0.05; rows[0].current7Ctr = 0.01;
+    rows[0].previousStock = 8; rows[0].currentStock = 4;
+    alerts = brandRankEvaluateAlerts_(rows);
+    assertTrue_(alerts.some(function (x) {
+      return x.key === 'brandRank|' + rows[0].brand + '|MAJOR_DOWN' &&
+        x.action.indexOf('公開商品一覧') >= 0 && x.action.indexOf('Title・Meta Description') >= 0;
+    }));
+    // 8. TOP10 exit (prev <= 10, cur > 10)
+    rows[0].current7Rank = 10.06; rows[0].previous7Rank = 9.41;
+    alerts = brandRankEvaluateAlerts_(rows);
+    assertTrue_(alerts.some(function (x) { return x.key === 'brandRank|' + rows[0].brand + '|TOP10_EXIT'; }));
+    // 9. Goal 8/16 boundary: 1-2 impression provisional TOP10 does not trigger definitive 達成, stays 判定保留
+    for (let i = 1; i < 8; i++) {
+      rows[i].current28Rank = 8; rows[i].current28Impressions = 1;
+      rows[i].previous28Rank = 20; rows[i].previous28Impressions = 20;
+    }
+    alerts = brandRankEvaluateAlerts_(rows);
+    assertTrue_(!alerts.some(function (x) { return x.key.indexOf('brandRank|GOAL|') === 0; }));
+    // When all 8 have solid impressions (>= 3), goal crosses 未達 -> 達成
+    for (let i = 1; i < 8; i++) {
+      rows[i].current28Impressions = 20;
+    }
+    alerts = brandRankEvaluateAlerts_(rows);
+    assertTrue_(alerts.some(function (x) { return x.key === 'brandRank|GOAL|達成'; }));
+    // When unknown brands make it ambiguous (e.g. 5 TOP10, 5 >10, 6 unknown -> 5+6 >= 8 -> 判定保留), no 未達 alert
+    for (let i = 5; i < 11; i++) {
+      rows[i].current28Rank = null; rows[i].current28Impressions = 0;
+    }
+    for (let i = 1; i < 8; i++) {
+      rows[i].previous28Rank = 8; rows[i].previous28Impressions = 20;
+    }
+    alerts = brandRankEvaluateAlerts_(rows);
+    assertTrue_(!alerts.some(function (x) { return x.key === 'brandRank|GOAL|未達'; }));
   }, results);
 
   test_('canonical comparison ignores percent-encoding hex case', function () {
@@ -1392,6 +1447,11 @@ function runKeaGrowthUnitTests() {
       assertEqual_(dailyFindingNotificationDelta_([escalated]).length, 1);
       assertEqual_(dailyFindingNotificationDelta_([]).length, 0);
       assertEqual_(dailyFindingNotificationDelta_([review]).length, 1);
+      const rankAlert = { level: '要確認', key: 'brandRank|SEA|MAJOR_UP' };
+      assertEqual_(dailyFindingNotificationDelta_([review, rankAlert]).length, 1);
+      // When 06:00 snapshot is unavailable, preserveBrandRankKeys keeps brandRank| active
+      assertEqual_(dailyFindingNotificationDelta_([review], { preserveBrandRankKeys: true }).length, 0);
+      assertEqual_(dailyFindingNotificationDelta_([review, rankAlert]).length, 0);
     } finally {
       healthReadJsonProperty_ = originalRead;
       healthWriteJsonProperty_ = originalWrite;
