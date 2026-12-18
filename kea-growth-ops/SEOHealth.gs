@@ -1,3 +1,4 @@
+const KEA_SEO_REPRESENTATIVE_MIN_DAYS = 28;
 const KEA_SEO_MAJOR_URLS = [
   'https://store.kea.co.jp/',
   'https://store.kea.co.jp/collections/all',
@@ -112,20 +113,25 @@ function collectRepresentativeShopifyUrl_(config) {
   const data = shopifyGraphql_(
     config,
     'query KeaSeoRepresentativeProduct {' +
-      ' products(first: 20, query: "status:active", sortKey: UPDATED_AT, reverse: true) {' +
+      ' products(first: 100, query: "status:active", sortKey: UPDATED_AT, reverse: true) {' +
       '  nodes { handle status publishedAt onlineStoreUrl }' +
       ' }' +
       '}',
     {},
     'Shopify representative public product',
   );
-  const product = ((data.products && data.products.nodes) || []).find(
+  // 公開直後の商品はGoogle未登録が正常なため、公開28日以上の商品だけを代表にする。
+  const published = ((data.products && data.products.nodes) || []).filter(
     function (item) {
       return item.status === 'ACTIVE' && item.publishedAt && item.onlineStoreUrl;
     },
   );
-  if (!product) throw new Error('公開中の商品URLを取得できませんでした。');
-  return product.onlineStoreUrl;
+  if (!published.length) throw new Error('公開中の商品URLを取得できませんでした。');
+  const cutoff = Date.now() - KEA_SEO_REPRESENTATIVE_MIN_DAYS * 86400000;
+  const product = published.find(function (item) {
+    return new Date(item.publishedAt).getTime() <= cutoff;
+  });
+  return product ? product.onlineStoreUrl : '';
 }
 function absoluteRedirectUrl_(sourceUrl, location) {
   const value = String(location || '').trim();

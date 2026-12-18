@@ -88,6 +88,30 @@ function fetchShopifyOrdersPage_(
   after,
   includeCost,
 ) {
+  try {
+    return requestShopifyOrdersPage_(config, search, after, includeCost, true);
+  } catch (error) {
+    if (!/customerjourney|access denied|permission/i.test(error.message)) {
+      throw error;
+    }
+    // 流入元が読めなくても売上・注文の集計は止めない（広告由来は「不明」扱い）。
+    return requestShopifyOrdersPage_(config, search, after, includeCost, false);
+  }
+}
+
+function requestShopifyOrdersPage_(
+  config,
+  search,
+  after,
+  includeCost,
+  includeJourney,
+) {
+  const journeySelection = includeJourney
+    ? '   customerJourneySummary { ready' +
+      '    firstVisit { landingPage utmParameters { source medium } }' +
+      '    lastVisit { landingPage utmParameters { source medium } }' +
+      '   }'
+    : '';
   const costSelection = includeCost
     ? 'variant { inventoryItem { unitCost { amount currencyCode } } }'
     : '';
@@ -96,6 +120,7 @@ function fetchShopifyOrdersPage_(
     ' orders(first: 100, after: $after, query: $search, sortKey: CREATED_AT) {' +
     '  nodes {' +
     '   id name createdAt cancelledAt displayFinancialStatus' +
+    journeySelection +
     '   currentSubtotalPriceSet { shopMoney { amount currencyCode } }' +
     '   currentTotalPriceSet { shopMoney { amount currencyCode } }' +
     '   totalRefundedSet { shopMoney { amount currencyCode } }' +
@@ -119,12 +144,31 @@ function fetchShopifyOrdersPage_(
   );
 }
 
+// true: Google広告クリック経由 / false: 広告の形跡なし / null: 流入元が取得できない
+function googleAdsAttribution_(order) {
+  const journey = order.customerJourneySummary;
+  if (!journey) return null;
+  const visits = [journey.firstVisit, journey.lastVisit].filter(Boolean);
+  const fromAds = visits.some(function (visit) {
+    const utm = visit.utmParameters || {};
+    return (
+      /[?&](gclid|gbraid|wbraid)=/i.test(String(visit.landingPage || '')) ||
+      (/google/i.test(String(utm.source || '')) &&
+        /^(cpc|ppc|paid)/i.test(String(utm.medium || '')))
+    );
+  });
+  if (fromAds) return true;
+  return journey.ready && visits.length ? false : null;
+}
+
 function emptyShopifySummary_() {
   return {
     netSales: 0,
     totalOrderValue: 0,
     refunds: 0,
     orderCount: 0,
+    adAttributedOrders: 0,
+    attributionUnknownOrders: 0,
     estimatedCogs: null,
     cogsCoverage: 0,
   };
@@ -215,6 +259,12 @@ function summarizeShopifyOrders_(orders, fallbackCogsRate, costAccess) {
       totalOrderValue: totalOrderValue,
       refunds: refunds,
       orderCount: validOrders.length,
+      adAttributedOrders: validOrders.filter(function (order) {
+        return googleAdsAttribution_(order) === true;
+      }).length,
+      attributionUnknownOrders: validOrders.filter(function (order) {
+        return googleAdsAttribution_(order) === null;
+      }).length,
       estimatedCogs:
         costAccess || fallbackCogsRate !== null ? cogs : null,
       cogsCoverage: safeDivide_(costedRevenue, totalRevenueForItems),
