@@ -477,9 +477,19 @@ function buildDailyFindings_(snapshot, data, recommendations, health) {
     const shopifyOrders = data.shopify.available
       ? Number(data.shopify.summary.orderCount || 0)
       : null;
+    // 注文があるだけでは計測異常にしない。広告クリック経由の注文がある時だけ要対応。
+    const summary = data.shopify.available ? data.shopify.summary : {};
+    const adOrders = Number(summary.adAttributedOrders || 0);
+    const unknownOrders = data.shopify.available
+      ? Number(
+          summary.attributionUnknownOrders === undefined
+            ? shopifyOrders
+            : summary.attributionUnknownOrders,
+        )
+      : 0;
     const reviewLevel = shopifyOrders === null
       ? '要確認'
-      : shopifyOrders > 0
+      : adOrders > 0
         ? '要対応'
         : adCost >= 1000
           ? '要確認'
@@ -492,17 +502,20 @@ function buildDailyFindings_(snapshot, data, recommendations, health) {
         reviewLevel === '対応不要'
           ? '購入CV 0（経過観察）'
           : '購入CV 0',
-        shopifyOrders > 0
-          ? 'Shopify注文があるのにGoogle Ads購入CVが0です。'
+        adOrders > 0
+          ? '広告クリック経由の注文があるのにGoogle Ads購入CVが0です。'
           : shopifyOrders === null
             ? 'Shopify注文数を取得できないため、広告CV0の妥当性を判定できません。'
             : adCost >= 1000
               ? '広告費が1,000円以上発生し、購入CVが0です。'
-              : '広告費は少額で、Shopify注文も0件です。',
+              : '広告費は少額で、広告クリック経由と確認できる注文はありません。',
         '広告費 ' + yen_(adCost) +
           ' / Google Ads CV 0 / Shopify注文 ' +
-          (shopifyOrders === null ? '取得不可' : shopifyOrders + '件'),
-        shopifyOrders > 0
+          (shopifyOrders === null
+            ? '取得不可'
+            : shopifyOrders + '件（広告経由 ' + adOrders +
+              '件・流入元不明 ' + unknownOrders + '件）'),
+        adOrders > 0
           ? '購入コンバージョン計測を確認します。増額はしません。'
           : shopifyOrders === null
             ? 'Shopify取得復旧後に再判定します。広告変更はしません。'

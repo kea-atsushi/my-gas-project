@@ -1369,10 +1369,14 @@ function runKeaGrowthUnitTests() {
       products: [],
       collection: { status: 'success' },
     };
-    const buildAdFinding = function (cost, orderCount, shopifyAvailable) {
+    const buildAdFinding = function (cost, orderCount, shopifyAvailable, adOrders) {
       const currentShopify = Object.assign({}, shopify, {
         available: shopifyAvailable !== false,
-        summary: Object.assign({}, shopify.summary, { orderCount: orderCount }),
+        summary: Object.assign({}, shopify.summary, {
+          orderCount: orderCount,
+          adAttributedOrders: adOrders || 0,
+          attributionUnknownOrders: 0,
+        }),
       });
       const ads = makeAds(cost);
       const snapshot = buildGrowthSnapshot_(
@@ -1404,14 +1408,32 @@ function runKeaGrowthUnitTests() {
     assertEqual_(buildAdFinding(999, 0, true).level, '対応不要');
     assertEqual_(buildAdFinding(98, 0, false).level, '要確認');
     assertEqual_(buildAdFinding(0, 0, true).level, '対応不要');
-    assertEqual_(buildAdFinding(0, 1, true).level, '要対応');
+    assertEqual_(buildAdFinding(0, 1, true, 1).level, '要対応');
+    assertEqual_(buildAdFinding(0, 1, true).level, '対応不要');
     assertEqual_(buildAdFinding(0, 0, false).level, '要確認');
 
     const reviewSpend = buildAdFinding(1000, 0, true);
     assertEqual_(reviewSpend.level, '要確認');
 
-    const trackingMismatch = buildAdFinding(98, 1, true);
+    const trackingMismatch = buildAdFinding(98, 1, true, 1);
     assertEqual_(trackingMismatch.level, '要対応');
+
+    // 広告経由の注文がなければ、注文があっても要対応にしない。
+    assertEqual_(buildAdFinding(143, 7, true).level, '対応不要');
+
+    const visit = function (landingPage, utm) {
+      return { customerJourneySummary: {
+        ready: true,
+        firstVisit: { landingPage: landingPage, utmParameters: utm },
+        lastVisit: null,
+      } };
+    };
+    assertEqual_(googleAdsAttribution_(visit('https://x/?gclid=a', null)), true);
+    assertEqual_(googleAdsAttribution_(
+      visit('https://x/', { source: 'google', medium: 'cpc' })), true);
+    assertEqual_(googleAdsAttribution_(
+      visit('https://x/', { source: 'ig', medium: 'social' })), false);
+    assertEqual_(googleAdsAttribution_({}), null);
   }, results);
 
   test_('daily HTML only contains notification text while weekly keeps KPI metrics', function () {
